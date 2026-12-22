@@ -43,7 +43,7 @@ func DispatchControlRequest(ctx context.Context, request desktopcontrol.Request,
 	case "ping":
 		return map[string]bool{"ready": true}, nil
 	case "service.status":
-		status, err := platformServiceStatus(ctx, params.RuntimeRoot)
+		status, err := platformControlServiceStatus(ctx, params.RuntimeRoot)
 		if err != nil {
 			return nil, err
 		}

@@ -72,6 +72,10 @@ func platformServiceStatus(ctx context.Context, runtimeRoot string) (ServiceStat
 	return ServiceStatus{Running: running, Healthy: running && healthy(ctx, values), StartupEnabled: linuxServiceEnabled(ctx, manager, manifest.ServiceName)}, nil
 }
 
+func platformControlServiceStatus(ctx context.Context, runtimeRoot string) (ServiceStatus, error) {
+	return platformServiceStatus(ctx, runtimeRoot)
+}
+
 func platformServiceAction(ctx context.Context, runtimeRoot, action string) error {
 	manifest, _, values, err := loadCoreEnvironment(runtimeRoot)
 	if err != nil {

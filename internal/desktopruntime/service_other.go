@@ -12,6 +12,9 @@ var errServiceControlUnsupported = errors.New("当前平台不支持 AgentDock �
 func platformServiceStatus(context.Context, string) (ServiceStatus, error) {
 	return ServiceStatus{}, errServiceControlUnsupported
 }
+func platformControlServiceStatus(context.Context, string) (ServiceStatus, error) {
+	return ServiceStatus{}, errServiceControlUnsupported
+}
 func platformServiceAction(context.Context, string, string) error {
 	return errServiceControlUnsupported
 }

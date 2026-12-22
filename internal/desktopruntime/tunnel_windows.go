@@ -543,13 +543,6 @@ func launchCloudflared(runtime tunnelRuntime) error {
 	// Installer trial 期间 stable shim 会拒绝未提交 generation，因此和 Core 启动一样，
 	// 直接绑定当前 active generation，避免 supervisor 在 commit 前绕回 shim 失败。
 	supervisorBinary := ActiveCoreBinary(runtime.root, runtime.manifest)
-	command := exec.Command(supervisorBinary, "tunnel", "launch", "--runtime-root", runtime.root)
-	command.Dir = runtime.root
-	command.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS,
-	}
-	processcontrol.Configure(command)
 	// 拉起前清掉上一轮遗留的停止信号和持久停止标记，作为这一代 supervisor 的启动凭据；
 	// 如果 stop 在进程创建之后、初始化之前到达，它会重新落下标记并被 supervisor 看到。
 	if err := resetTunnelSupervisorStop(runtime.root); err != nil {
@@ -558,24 +551,44 @@ func launchCloudflared(runtime tunnelRuntime) error {
 	if err := clearTunnelSupervisorStopMarker(runtime.root); err != nil {
 		return err
 	}
+	var (
+		namedEnv  []string
+		userToken windows.Token
+	)
 	if runtime.mode == "named" {
 		// Core 可能以管理员身份运行。隧道保持安装用户的普通权限，
 		// 也不继承 Core 已加载的 MCP 和 OAuth 凭据。
-		command.Env = os.Environ()
+		namedEnv = os.Environ()
 		for _, name := range managedCoreEnvironment {
-			command.Env = environmentWithout(command.Env, name)
+			namedEnv = environmentWithout(namedEnv, name)
 		}
-		command.Env = environmentWithout(command.Env, "TUNNEL_TOKEN")
-		userToken, err := namedTunnelUserToken()
+		namedEnv = environmentWithout(namedEnv, "TUNNEL_TOKEN")
+		var err error
+		userToken, err = namedTunnelUserToken()
 		if err != nil {
 			return err
 		}
 		if userToken != 0 {
 			defer userToken.Close()
-			command.SysProcAttr.Token = syscall.Token(userToken)
 		}
 	}
-	if err := command.Start(); err != nil {
+	command, err := startDetachedWindowsCommand(func(breakaway bool) *exec.Cmd {
+		command := exec.Command(supervisorBinary, "tunnel", "launch", "--runtime-root", runtime.root)
+		command.Dir = runtime.root
+		command.SysProcAttr = &syscall.SysProcAttr{
+			HideWindow:    true,
+			CreationFlags: detachedCreationFlags(breakaway),
+		}
+		processcontrol.Configure(command)
+		if runtime.mode == "named" {
+			command.Env = namedEnv
+			if userToken != 0 {
+				command.SysProcAttr.Token = syscall.Token(userToken)
+			}
+		}
+		return command
+	})
+	if err != nil {
 		return fmt.Errorf("启动 cloudflared 监督进程失败: %w", err)
 	}
 	if err := recordTunnelSupervisorLaunch(runtime.root, command.Process.Pid); err != nil {

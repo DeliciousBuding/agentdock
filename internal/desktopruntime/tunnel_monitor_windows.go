@@ -49,7 +49,11 @@ func namedTunnelCommand(ctx context.Context, previous tunnelRuntime, port int, r
 	arguments := append([]string{}, command.Args[:len(command.Args)-1]...)
 	arguments = append(arguments, "--metrics", "127.0.0.1:"+strconv.Itoa(port))
 	if strings.TrimSpace(os.Getenv("TUNNEL_TRANSPORT_PROTOCOL")) == "" {
-		arguments = append(arguments, "--protocol", "auto")
+		protocol := strings.ToLower(strings.TrimSpace(runtime.manifest.TunnelProtocol))
+		if protocol == "" {
+			protocol = "auto"
+		}
+		arguments = append(arguments, "--protocol", protocol)
 	}
 	arguments = append(arguments, "run")
 	if strings.TrimSpace(os.Getenv("TUNNEL_DNS_RESOLVER_ADDRS")) == "" {

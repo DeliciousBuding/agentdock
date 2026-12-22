@@ -34,6 +34,7 @@ type Manifest struct {
 	Port                        int    `json:"port"`
 	LocalMCPURL                 string `json:"local_mcp_url"`
 	TunnelMode                  string `json:"tunnel_mode"`
+	TunnelProtocol              string `json:"tunnel_protocol,omitempty"`
 	PublicURL                   string `json:"public_url,omitempty"`
 	InstallChannel              string `json:"install_channel"`
 }
@@ -256,6 +257,9 @@ func (manifest Manifest) Validate() error {
 	}
 	if manifest.TunnelMode != "none" && manifest.TunnelMode != "quick" && manifest.TunnelMode != "named" {
 		return fmt.Errorf("unsupported Windows tunnel mode: %s", manifest.TunnelMode)
+	}
+	if proto := strings.ToLower(strings.TrimSpace(manifest.TunnelProtocol)); proto != "" && proto != "auto" && proto != "http2" && proto != "quic" {
+		return fmt.Errorf("unsupported Windows tunnel protocol: %s", manifest.TunnelProtocol)
 	}
 	if manifest.TunnelMode == "none" && strings.TrimSpace(manifest.PublicURL) != "" {
 		return errors.New("public_url must be empty when tunnel_mode is none")

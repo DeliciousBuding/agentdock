@@ -52,6 +52,10 @@ func platformServiceStatus(ctx context.Context, runtimeRoot string) (ServiceStat
 	}, nil
 }
 
+func platformControlServiceStatus(ctx context.Context, runtimeRoot string) (ServiceStatus, error) {
+	return platformServiceStatus(ctx, runtimeRoot)
+}
+
 func platformServiceAction(ctx context.Context, runtimeRoot, action string) error {
 	manifest, _, values, err := loadCoreEnvironment(runtimeRoot)
 	if err != nil {

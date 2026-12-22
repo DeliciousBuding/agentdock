@@ -4,6 +4,7 @@ package desktopruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -39,6 +40,10 @@ func platformServiceStatus(ctx context.Context, runtimeRoot string) (ServiceStat
 }
 
 func coreProcessRunning(runtimeRoot string, manifest Manifest) (bool, error) {
+	return coreProcessRunningWithSelf(runtimeRoot, manifest, false)
+}
+
+func coreProcessRunningWithSelf(runtimeRoot string, manifest Manifest, includeSelf bool) (bool, error) {
 	coreBinaries, err := coreBinaryPaths(runtimeRoot, manifest)
 	if err != nil {
 		return false, err
@@ -53,11 +58,30 @@ func coreProcessRunning(runtimeRoot string, manifest Manifest) (bool, error) {
 		// Core 状态必须排除已确认的 supervisor，否则停止 Core 后仍会被误判为运行中。
 		excluded[supervisorPID] = struct{}{}
 	}
-	processIDs, err := processIDsAtPathsExcept(coreBinaries, excluded)
+	processIDs, err := processIDsAtPathsWithOptions(coreBinaries, excluded, includeSelf)
 	if err != nil {
 		return false, err
 	}
 	return len(processIDs) > 0, nil
+}
+
+// platformControlServiceStatus 在运行中的 Core IPC 控制面内应答 service.status。
+// 此时当前进程本身就是目标 Core，不能像外部 CLI 那样把 os.Getpid() 排除掉。
+func platformControlServiceStatus(ctx context.Context, runtimeRoot string) (ServiceStatus, error) {
+	manifest, _, err := loadDesktopManifest(runtimeRoot)
+	if err != nil {
+		return ServiceStatus{}, err
+	}
+	running, err := coreProcessRunningWithSelf(runtimeRoot, manifest, true)
+	if err != nil {
+		return ServiceStatus{}, err
+	}
+	healthy := running && testHealth(ctx, manifest.HealthURL())
+	startupEnabled, err := coreAutostartEnabled(ctx, manifest)
+	if err != nil {
+		return ServiceStatus{}, fmt.Errorf("读取 AgentDock 开机启动状态失败: %w", err)
+	}
+	return ServiceStatus{Running: running, Healthy: healthy, StartupEnabled: startupEnabled}, nil
 }
 
 // coreBinaryPaths 限定同一安装根内的 Core 路径，包含未随 active pointer 退出的旧 generation。
@@ -189,20 +213,49 @@ func stopCore(ctx context.Context, manifest Manifest, runtimeRoot string) error 
 	return nil
 }
 
+const detachedWindowsCreationFlags uint32 = windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS
+
+func detachedCreationFlags(breakaway bool) uint32 {
+	if breakaway {
+		return detachedWindowsCreationFlags | windows.CREATE_BREAKAWAY_FROM_JOB
+	}
+	return detachedWindowsCreationFlags
+}
+
+// startDetachedWindowsCommand 优先携带 CREATE_BREAKAWAY_FROM_JOB 启动长驻后台进程，
+// 避免远程 SSH 或短命子壳退出时因父级 Job Object 连带杀掉 Core/Tunnel；若当前 Job 禁止
+// breakaway（ERROR_ACCESS_DENIED），自动回退到普通脱离标志重试一次。
+func startDetachedWindowsCommand(build func(breakaway bool) *exec.Cmd) (*exec.Cmd, error) {
+	command := build(true)
+	err := command.Start()
+	if err != nil && errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		command = build(false)
+		err = command.Start()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return command, nil
+}
+
 func startDetachedCore(manifest Manifest, runtimeRoot string) error {
 	coreBinary := ActiveCoreBinary(runtimeRoot, manifest)
 	if info, err := os.Stat(coreBinary); err != nil || info.IsDir() {
 		return fmt.Errorf("找不到 AgentDock 核心程序: %s", coreBinary)
 	}
-	command := exec.Command(coreBinary, "service", "launch-core", "--runtime-root", runtimeRoot)
-	// launch-core 会自行把运行日志写入受限轮转文件；父进程不再持有同一路径的追加句柄。
-	command.Dir = defaultWindowsWorkDir()
-	command.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS,
-	}
-	processcontrol.Configure(command)
-	if err := command.Start(); err != nil {
+	workDir := defaultWindowsWorkDir()
+	command, err := startDetachedWindowsCommand(func(breakaway bool) *exec.Cmd {
+		command := exec.Command(coreBinary, "service", "launch-core", "--runtime-root", runtimeRoot)
+		// launch-core 会自行把运行日志写入受限轮转文件；父进程不再持有同一路径的追加句柄。
+		command.Dir = workDir
+		command.SysProcAttr = &syscall.SysProcAttr{
+			HideWindow:    true,
+			CreationFlags: detachedCreationFlags(breakaway),
+		}
+		processcontrol.Configure(command)
+		return command
+	})
+	if err != nil {
 		return fmt.Errorf("启动 AgentDock 核心失败: %w", err)
 	}
 	if err := command.Process.Release(); err != nil {

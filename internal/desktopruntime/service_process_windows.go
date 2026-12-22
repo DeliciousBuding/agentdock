@@ -169,7 +169,11 @@ func terminateProcessIDs(processIDs []uint32) error {
 }
 
 func processIDsAtPathExcept(binaryPath string, excluded map[uint32]struct{}) ([]uint32, error) {
-	processIDs, err := processIDsAtPath(binaryPath)
+	return processIDsAtPathExceptWithOptions(binaryPath, excluded, false)
+}
+
+func processIDsAtPathExceptWithOptions(binaryPath string, excluded map[uint32]struct{}, includeSelf bool) ([]uint32, error) {
+	processIDs, err := processIDsAtPathWithOptions(binaryPath, includeSelf)
 	if err != nil {
 		return nil, err
 	}
@@ -187,9 +191,13 @@ func processIDsAtPathExcept(binaryPath string, excluded map[uint32]struct{}) ([]
 }
 
 func processIDsAtPathsExcept(binaryPaths []string, excluded map[uint32]struct{}) ([]uint32, error) {
+	return processIDsAtPathsWithOptions(binaryPaths, excluded, false)
+}
+
+func processIDsAtPathsWithOptions(binaryPaths []string, excluded map[uint32]struct{}, includeSelf bool) ([]uint32, error) {
 	var processes []uint32
 	for _, path := range binaryPaths {
-		ids, err := processIDsAtPathExcept(path, excluded)
+		ids, err := processIDsAtPathExceptWithOptions(path, excluded, includeSelf)
 		if err != nil {
 			return nil, err
 		}
@@ -199,6 +207,10 @@ func processIDsAtPathsExcept(binaryPaths []string, excluded map[uint32]struct{})
 }
 
 func processIDsAtPath(binaryPath string) ([]uint32, error) {
+	return processIDsAtPathWithOptions(binaryPath, false)
+}
+
+func processIDsAtPathWithOptions(binaryPath string, includeSelf bool) ([]uint32, error) {
 	target, err := filepath.Abs(binaryPath)
 	if err != nil {
 		return nil, err
@@ -216,7 +228,7 @@ func processIDsAtPath(binaryPath string) ([]uint32, error) {
 	currentPID := uint32(os.Getpid())
 	var processIDs []uint32
 	for {
-		if entry.ProcessID != currentPID {
+		if includeSelf || entry.ProcessID != currentPID {
 			if processPath, pathErr := queryProcessPath(entry.ProcessID); pathErr == nil && samePath(processPath, target) {
 				processIDs = append(processIDs, entry.ProcessID)
 			}
