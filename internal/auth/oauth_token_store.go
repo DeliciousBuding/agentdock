@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -503,15 +504,45 @@ func grantLastRotatedAtMs(grant OAuthGrant) int64 {
 	return 0
 }
 
+func oauthRefreshGraceWindowDuration() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("AGENTDOCK_OAUTH_REFRESH_GRACE_SECONDS"))
+	if raw == "" {
+		return oauthRefreshGraceWindow
+	}
+	secs, err := strconv.Atoi(raw)
+	if err != nil || secs < 0 {
+		return oauthRefreshGraceWindow
+	}
+	if secs > 300 {
+		secs = 300
+	}
+	return time.Duration(secs) * time.Second
+}
+
+func oauthRefreshGraceLimit() uint32 {
+	raw := strings.TrimSpace(os.Getenv("AGENTDOCK_OAUTH_REFRESH_GRACE_MAX_USES"))
+	if raw == "" {
+		return oauthRefreshGraceMaxUses
+	}
+	limit, err := strconv.Atoi(raw)
+	if err != nil || limit < 0 {
+		return oauthRefreshGraceMaxUses
+	}
+	if limit > 10 {
+		limit = 10
+	}
+	return uint32(limit)
+}
+
 // canAcceptRefreshGrace 判断提交的旧代 refresh_token 是否满足短宽限收敛条件：
 // 1. 必须是紧邻上一代（CurrentGeneration - 1），<= N-2 一律按重放处理；
 // 2. 当前宽限周期内尚未达到放行次数上限，杜绝链式无限宽限；
-// 3. 距离最近一次轮换的耗时处于 [0, 30s] 窗口内。
+// 3. 距离最近一次轮换的耗时处于 [0, graceWindow] 窗口内（默认 30s，可经环境变量微调）。
 func canAcceptRefreshGrace(grant OAuthGrant, tokenGeneration uint64, nowMs int64) (int64, bool) {
 	if grant.CurrentGeneration <= 1 || tokenGeneration != grant.CurrentGeneration-1 {
 		return -1, false
 	}
-	if grant.RefreshGraceUsedCount >= oauthRefreshGraceMaxUses {
+	if grant.RefreshGraceUsedCount >= oauthRefreshGraceLimit() {
 		return -1, false
 	}
 	rotatedAtMs := grantLastRotatedAtMs(grant)
@@ -519,7 +550,8 @@ func canAcceptRefreshGrace(grant OAuthGrant, tokenGeneration uint64, nowMs int64
 		return -1, false
 	}
 	elapsedMs := nowMs - rotatedAtMs
-	if elapsedMs < 0 || elapsedMs > oauthRefreshGraceWindow.Milliseconds() {
+	windowMs := oauthRefreshGraceWindowDuration().Milliseconds()
+	if elapsedMs < 0 || elapsedMs > windowMs {
 		return elapsedMs, false
 	}
 	return elapsedMs, true
@@ -531,7 +563,7 @@ func logOAuthRefreshGraceAccepted(grant OAuthGrant, tokenGeneration uint64, elap
 		"token_generation", tokenGeneration,
 		"current_generation", grant.CurrentGeneration,
 		"elapsed_since_rotation_ms", elapsedMs,
-		"grace_window_ms", oauthRefreshGraceWindow.Milliseconds(),
+		"grace_window_ms", oauthRefreshGraceWindowDuration().Milliseconds(),
 		"grace_used_count", graceUsedCount,
 		"grant_age_seconds", grantAgeSeconds(grant, now),
 	)

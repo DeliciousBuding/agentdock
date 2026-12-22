@@ -154,6 +154,27 @@ func waitNamedTunnelRetry(ctx context.Context, root string, snapshot *tunnelHeal
 	}
 }
 
+const tunnelHTTP2FallbackRecoveryThreshold = 2
+
+// applyNamedTunnelProtocolFallback swaps "--protocol auto" to "--protocol http2"
+// after repeated consecutive recoveries when the user did not pin TUNNEL_TRANSPORT_PROTOCOL.
+func applyNamedTunnelProtocolFallback(args []string, recoveries int) ([]string, bool) {
+	if recoveries < tunnelHTTP2FallbackRecoveryThreshold {
+		return args, false
+	}
+	if strings.TrimSpace(os.Getenv("TUNNEL_TRANSPORT_PROTOCOL")) != "" {
+		return args, false
+	}
+	updated := append([]string{}, args...)
+	for i := 0; i+1 < len(updated); i++ {
+		if updated[i] == "--protocol" && updated[i+1] == "auto" {
+			updated[i+1] = "http2"
+			return updated, true
+		}
+	}
+	return args, false
+}
+
 func runNamedTunnelChild(ctx context.Context, runtime tunnelRuntime, logs *processLogs, network tunnelNetwork, options namedTunnelOptions, policy *tunnelRecovery, snapshot *tunnelHealthSnapshot, client *http.Client) error {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -164,6 +185,10 @@ func runNamedTunnelChild(ctx context.Context, runtime tunnelRuntime, logs *proce
 	command, err := options.command(ctx, runtime, port, network.resolvers)
 	if err != nil {
 		return err
+	}
+	if fallbackArgs, fellBack := applyNamedTunnelProtocolFallback(command.Args, snapshot.Recoveries); fellBack {
+		command.Args = fallbackArgs
+		fmt.Fprintf(logs.stderr, "Named Tunnel 连续恢复 %d 次，自动回退传输协议为 http2\n", snapshot.Recoveries)
 	}
 	command.Stdout = logs.stdout
 	command.Stderr = logs.stderr

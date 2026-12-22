@@ -28,8 +28,18 @@ func Log(logger *slog.Logger, component, stage string, startedAt time.Time, attr
 		slog.Int64("duration_ms", time.Since(startedAt).Milliseconds()),
 		slog.Int("pid", os.Getpid()),
 	}
+	if sessionID, ok := ProcessSessionID(); ok {
+		fields = append(fields, slog.Uint64("windows_session_id", uint64(sessionID)))
+		if sessionID == 0 {
+			fields = append(fields, slog.Bool("non_interactive_session", true))
+		}
+	}
 	fields = append(fields, attrs...)
-	logger.LogAttrs(context.Background(), slog.LevelInfo, "startup stage", fields...)
+	level := slog.LevelInfo
+	if IsNonInteractiveSession() {
+		level = slog.LevelWarn
+	}
+	logger.LogAttrs(context.Background(), level, "startup stage", fields...)
 }
 
 // Append 把稳定 Task Host 的早期阶段写入独立 startup.log。这里每次写完即关闭，
