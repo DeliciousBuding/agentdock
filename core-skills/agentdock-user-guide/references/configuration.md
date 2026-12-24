@@ -32,6 +32,8 @@
 | `AGENTDOCK_OAUTH_PASSWORD` | OAuth 登录密码 | 平台安全存储或受保护环境 |
 | `AGENTDOCK_OAUTH_TOKEN_SECRET` | OAuth Token 签名密钥 | 平台安全存储或受保护环境 |
 | `AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL` | OAuth Access Token 有效期 | Desktop/高级启动配置 |
+| `AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL_SECONDS` | OAuth Access Token 有效期（整数秒，默认 `3600`，范围 `60～604800`；显式设置时优先于 `AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL`） | 高级启动配置 |
+| `AGENTDOCK_OAUTH_REFRESH_ROTATION` | 是否轮换 OAuth Refresh Token；默认 `true`，显式设为 `false`/`0`/`off` 时保留当前 `refresh_token` 仅签发新的 `access_token` | 高级启动配置 |
 | `AGENTDOCK_STDIO` | 是否启用 stdio 运行模式 | 直接启动/集成场景 |
 | `AGENTDOCK_TRUSTED_PROXY_CIDRS` | 受信任反向代理网段 | 服务器/反代场景 |
 

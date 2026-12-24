@@ -552,3 +552,72 @@ func TestValidateAuthTreatsEmptyHostAsWildcard(t *testing.T) {
 		t.Fatalf("ValidateAuth() error = %v, want wildcard authentication error", err)
 	}
 }
+
+func TestFromEnvOAuthAccessTokenTTLSecondsDefaultsAndOverridesLegacyTTL(t *testing.T) {
+	t.Setenv("AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL", "")
+	t.Setenv("AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL_SECONDS", "")
+	cfg, err := FromEnv()
+	if err != nil {
+		t.Fatalf("FromEnv() default error = %v", err)
+	}
+	if cfg.OAuthAccessTokenTTLSeconds != 3600 || cfg.OAuthAccessTokenNeverExpires {
+		t.Fatalf("default TTL = (%d, never=%v), want (3600, false)", cfg.OAuthAccessTokenTTLSeconds, cfg.OAuthAccessTokenNeverExpires)
+	}
+
+	t.Setenv("AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL_SECONDS", "86400")
+	cfg, err = FromEnv()
+	if err != nil {
+		t.Fatalf("FromEnv() with seconds override error = %v", err)
+	}
+	if cfg.OAuthAccessTokenTTLSeconds != 86400 || cfg.OAuthAccessTokenNeverExpires {
+		t.Fatalf("seconds override TTL = (%d, never=%v), want (86400, false)", cfg.OAuthAccessTokenTTLSeconds, cfg.OAuthAccessTokenNeverExpires)
+	}
+
+	for _, test := range []struct {
+		name      string
+		legacyTTL string
+		seconds   string
+		want      int64
+	}{
+		{name: "legacy duration overridden", legacyTTL: "24h", seconds: "60", want: 60},
+		{name: "legacy never overridden", legacyTTL: "never", seconds: "604800", want: 604800},
+		{name: "trimmed seconds", legacyTTL: "", seconds: " 43200 ", want: 43200},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL", test.legacyTTL)
+			t.Setenv("AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL_SECONDS", test.seconds)
+			cfg, err := FromEnv()
+			if err != nil {
+				t.Fatalf("FromEnv() error = %v", err)
+			}
+			if cfg.OAuthAccessTokenTTLSeconds != test.want || cfg.OAuthAccessTokenNeverExpires {
+				t.Fatalf("TTL = (%d, never=%v), want (%d, false)", cfg.OAuthAccessTokenTTLSeconds, cfg.OAuthAccessTokenNeverExpires, test.want)
+			}
+		})
+	}
+}
+
+func TestFromEnvRejectsInvalidOAuthAccessTokenTTLSeconds(t *testing.T) {
+	for _, value := range []string{"0", "59", "604801", "-1", "86400.5", "30d", "abc"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL", "")
+			t.Setenv("AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL_SECONDS", value)
+			if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL_SECONDS") {
+				t.Fatalf("FromEnv() error = %v, want AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL_SECONDS error", err)
+			}
+		})
+	}
+}
+
+func TestNormalizeAllowsOAuthAccessTokenTTLSecondsUpperBound(t *testing.T) {
+	home := t.TempDir()
+	setTestUserHome(t, home)
+	cfg := Config{
+		AgentDockHome:              filepath.Join(home, "home"),
+		AgentDockDefaultDir:        filepath.Join(home, "workspace"),
+		OAuthAccessTokenTTLSeconds: maxOAuthAccessTokenTTLSecondsEnv,
+	}
+	if err := cfg.Normalize(); err != nil {
+		t.Fatalf("Normalize() error = %v, want %ds accepted", err, maxOAuthAccessTokenTTLSecondsEnv)
+	}
+}

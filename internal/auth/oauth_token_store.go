@@ -108,6 +108,8 @@ func (s *OAuthStore) storeGrantTokens(info gooauth2.TokenInfo) error {
 		generation = claims.Generation
 	}
 
+	refreshRotationEnabled := oauthRefreshRotationEnabled()
+	sourceGeneration, refreshGraceLogged := refreshSourceMetaFromTokenInfo(info)
 	accessIssuedAt := info.GetAccessCreateAt()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -156,44 +158,55 @@ func (s *OAuthStore) storeGrantTokens(info gooauth2.TokenInfo) error {
 			return oautherrors.ErrInvalidScope
 		}
 		if refresh != "" {
-			sourceGen, graceAlreadyLogged := refreshSourceMetaFromTokenInfo(info)
-			switch {
-			case sourceGen == 0 || sourceGen == previous.CurrentGeneration:
-				if generation != previous.CurrentGeneration+1 {
+			if !refreshRotationEnabled {
+				// 显式关闭轮换：只接受当前有效 refresh_token 的同代刷新，不递增代际、不吊销 grant。
+				if generation != previous.CurrentGeneration {
 					logOAuthGrantWarn("OAuth grant token store rejected", "generation_mismatch", previous, generation, now)
 					return oautherrors.ErrInvalidRefreshToken
 				}
-			case sourceGen < previous.CurrentGeneration:
-				// 再次在写锁内核验宽限窗口与次数上限，兜住两个请求同时通过 GetByRefresh 的并发竞态。
-				elapsedMs, graceOK := canAcceptRefreshGrace(previous, sourceGen, nowMs)
-				if !graceOK {
-					revoked, err := s.revokeGrantReplayLocked(grantID, previous)
-					if err != nil {
-						return err
-					}
-					logOAuthGrantWarn("OAuth refresh token rejected", "refresh_replay_revoked", revoked, sourceGen, now)
+				if previous.ExpiresAt <= now {
+					logOAuthGrantWarn("OAuth grant token store rejected", "grant_expired", previous, generation, now)
 					return oautherrors.ErrInvalidRefreshToken
 				}
-				targetGen := previous.CurrentGeneration + 1
-				if generation != targetGen {
-					reSigned, err := signRefreshTokenWithKey(refreshTokenClaims{
-						GrantID:    grantID,
-						Generation: targetGen,
-					}, s.signingKey)
-					if err != nil {
-						return err
+			} else {
+				switch {
+				case sourceGeneration == 0 || sourceGeneration == previous.CurrentGeneration:
+					if generation != previous.CurrentGeneration+1 {
+						logOAuthGrantWarn("OAuth grant token store rejected", "generation_mismatch", previous, generation, now)
+						return oautherrors.ErrInvalidRefreshToken
 					}
-					info.SetRefresh(reSigned)
-					refresh = reSigned
-					generation = targetGen
+				case sourceGeneration < previous.CurrentGeneration:
+					// 再次在写锁内核验宽限窗口与次数上限，兜住两个请求同时通过 GetByRefresh 的并发竞态。
+					elapsedMs, graceOK := canAcceptRefreshGrace(previous, sourceGeneration, nowMs)
+					if !graceOK {
+						revoked, err := s.revokeGrantReplayLocked(grantID, previous)
+						if err != nil {
+							return err
+						}
+						logOAuthGrantWarn("OAuth refresh token rejected", "refresh_replay_revoked", revoked, sourceGeneration, now)
+						return oautherrors.ErrInvalidRefreshToken
+					}
+					targetGen := previous.CurrentGeneration + 1
+					if generation != targetGen {
+						reSigned, err := signRefreshTokenWithKey(refreshTokenClaims{
+							GrantID:    grantID,
+							Generation: targetGen,
+						}, s.signingKey)
+						if err != nil {
+							return err
+						}
+						info.SetRefresh(reSigned)
+						refresh = reSigned
+						generation = targetGen
+					}
+					usedRefreshGrace = true
+					if !refreshGraceLogged {
+						logOAuthRefreshGraceAccepted(previous, sourceGeneration, elapsedMs, previous.RefreshGraceUsedCount+1, now)
+					}
+				default:
+					logOAuthGrantWarn("OAuth grant token store rejected", "generation_mismatch", previous, generation, now)
+					return oautherrors.ErrInvalidRefreshToken
 				}
-				usedRefreshGrace = true
-				if !graceAlreadyLogged {
-					logOAuthRefreshGraceAccepted(previous, sourceGen, elapsedMs, previous.RefreshGraceUsedCount+1, now)
-				}
-			default:
-				logOAuthGrantWarn("OAuth grant token store rejected", "generation_mismatch", previous, generation, now)
-				return oautherrors.ErrInvalidRefreshToken
 			}
 		}
 	} else {
@@ -201,7 +214,8 @@ func (s *OAuthStore) storeGrantTokens(info gooauth2.TokenInfo) error {
 			slog.Warn("OAuth grant token store rejected", "reason", "grant_limit_reached", "token_generation", generation)
 			return fmt.Errorf("OAuth grant limit %d reached", maxOAuthGrants)
 		}
-		if refresh != "" && generation != 1 {
+		// 刷新流程若发现 grant 恰好过期/被清理，不能借旧 refresh_token 重建一条新 grant。
+		if refresh != "" && (generation != 1 || sourceGeneration != 0) {
 			slog.Warn("OAuth grant token store rejected",
 				"reason", "generation_mismatch",
 				"token_generation", generation,
@@ -238,8 +252,17 @@ func (s *OAuthStore) storeGrantTokens(info gooauth2.TokenInfo) error {
 		ExpiresAt:          grantExpiresAt,
 	}
 	if !refreshIssuedAt.IsZero() {
-		grant.RefreshIssuedAt = refreshIssuedAt.Unix()
-		grant.LastRotatedAtMs = nowMs
+		if !refreshRotationEnabled && exists {
+			// 关闭轮换：保留原 refresh_token 的签发/过期时间与宽限计数，仅签发新 access_token。
+			grant.RefreshIssuedAt = previous.RefreshIssuedAt
+			grant.LastRotatedAtMs = previous.LastRotatedAtMs
+			grant.ExpiresAt = previous.ExpiresAt
+			grant.RefreshGraceAnchorGen = previous.RefreshGraceAnchorGen
+			grant.RefreshGraceUsedCount = previous.RefreshGraceUsedCount
+		} else {
+			grant.RefreshIssuedAt = refreshIssuedAt.Unix()
+			grant.LastRotatedAtMs = nowMs
+		}
 	}
 	if exists && previous.AccessTokenHash != "" && previous.AccessTokenHash != grant.AccessTokenHash {
 		if graceUntil := previousAccessGraceUntil(previous, now); graceUntil > now {
@@ -448,6 +471,11 @@ func (s *OAuthStore) GetByRefresh(ctx context.Context, raw string) (gooauth2.Tok
 		return nil, nil
 	}
 	if claims.Generation != grant.CurrentGeneration {
+		if !oauthRefreshRotationEnabled() {
+			// 关闭轮换时旧代 refresh_token 直接视为无效，不触发整条 grant 的重放吊销。
+			logOAuthGrantWarn("OAuth refresh token rejected", "generation_mismatch", grant, claims.Generation, now)
+			return nil, nil
+		}
 		if claims.Generation < grant.CurrentGeneration {
 			if elapsedMs, graceOK := canAcceptRefreshGrace(grant, claims.Generation, nowMs); graceOK {
 				logOAuthRefreshGraceAccepted(grant, claims.Generation, elapsedMs, grant.RefreshGraceUsedCount+1, now)
@@ -502,6 +530,17 @@ func grantLastRotatedAtMs(grant OAuthGrant) int64 {
 		return grant.RefreshIssuedAt * 1000
 	}
 	return 0
+}
+
+// oauthRefreshRotationEnabled 控制 refresh token 轮换。默认保持上游严格轮换（true）；
+// 只有显式设置 false/0/off 时才关闭轮换，保留当前 refresh_token 并继续签发新 access_token。
+func oauthRefreshRotationEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENTDOCK_OAUTH_REFRESH_ROTATION"))) {
+	case "false", "0", "off":
+		return false
+	default:
+		return true
+	}
 }
 
 func oauthRefreshGraceWindowDuration() time.Duration {

@@ -22,7 +22,10 @@ const (
 	RecallTimeoutMS = 30000
 
 	defaultOAuthAccessTokenTTLSeconds = int64(time.Hour / time.Second)
+	minOAuthAccessTokenTTLSeconds     = int64(time.Minute / time.Second)
 	maxOAuthAccessTokenTTLSeconds     = int64(999999 * 24 * 60 * 60)
+	// AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL_SECONDS 的上限（7 天），默认不设置时仍为 3600 秒。
+	maxOAuthAccessTokenTTLSecondsEnv = int64(7 * 24 * 60 * 60)
 )
 
 // ACP 最大并发 prompt 数。默认 5 用来同时容纳约两张开发卡加主聊天临时查询；
@@ -145,6 +148,15 @@ func FromEnv() (Config, error) {
 	oauthAccessTokenTTLSeconds, oauthAccessTokenNeverExpires, err := getenvOAuthAccessTokenTTL("AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL", defaultOAuthAccessTokenTTLSeconds)
 	if err != nil {
 		return Config{}, err
+	}
+	// 显式秒数覆盖变量优先于旧 TTL 变量；未设置时完全沿用旧变量/默认 3600。
+	oauthAccessTokenTTLSecondsOverride, hasOAuthAccessTokenTTLSecondsOverride, err := getenvOAuthAccessTokenTTLSeconds("AGENTDOCK_OAUTH_ACCESS_TOKEN_TTL_SECONDS")
+	if err != nil {
+		return Config{}, err
+	}
+	if hasOAuthAccessTokenTTLSecondsOverride {
+		oauthAccessTokenTTLSeconds = oauthAccessTokenTTLSecondsOverride
+		oauthAccessTokenNeverExpires = false
 	}
 	stdio, err := getenvBool("AGENTDOCK_STDIO", false)
 	if err != nil {
@@ -617,6 +629,21 @@ func getenvBool(key string, fallback bool) (bool, error) {
 		return false, fmt.Errorf("parse %s as boolean: %w", key, err)
 	}
 	return parsed, nil
+}
+
+func getenvOAuthAccessTokenTTLSeconds(key string) (seconds int64, configured bool, err error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return 0, false, nil
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0, false, fmt.Errorf("parse %s as integer seconds: %w", key, err)
+	}
+	if parsed < minOAuthAccessTokenTTLSeconds || parsed > maxOAuthAccessTokenTTLSecondsEnv {
+		return 0, false, fmt.Errorf("%s must be between %d and %d seconds: %d", key, minOAuthAccessTokenTTLSeconds, maxOAuthAccessTokenTTLSecondsEnv, parsed)
+	}
+	return parsed, true, nil
 }
 
 func getenvOAuthAccessTokenTTL(key string, fallback int64) (seconds int64, never bool, err error) {

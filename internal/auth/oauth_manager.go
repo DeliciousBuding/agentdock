@@ -138,6 +138,11 @@ func (g oauthAccessGenerator) Token(_ context.Context, data *gooauth2.GenerateBa
 		if !ok || claims.GrantID != data.TokenInfo.GetUserID() {
 			return "", "", oautherrors.ErrInvalidRefreshToken
 		}
+		// 默认保持上游严格的 refresh token 轮换；仅显式关闭轮换时保留当前 refresh_token，
+		// 让 /oauth/token 只签发新的 access_token（不推进代际，不触发重放吊销）。
+		if !oauthRefreshRotationEnabled() {
+			return access, previous, nil
+		}
 		// 正常刷新从当前代推进到 CurrentGeneration+1；N-1 宽限重试同样推进到 CurrentGeneration+1，
 		// 确保新签发的 refresh_token 严格单调递增，不与已签发的当代令牌发生代际碰撞。
 		generation = g.store.nextRefreshGeneration(claims.GrantID, claims.Generation)
